@@ -152,7 +152,7 @@ of a wreck doesn't count an extraction on its record.
 
 ```sh
 npm ci
-npm run check               # typecheck, 1,019 tests (Vitest), production build
+npm run check               # typecheck, 1,038 tests (Vitest), production build
 npm run verify:v2           # reads the live contract with no wallet and checks it against the game's numbers
 cd contract2 && cargo test  # 62 contract tests, including an access table over every public method and a no-mint test
 ```
