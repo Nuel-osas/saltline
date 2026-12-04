@@ -48,9 +48,55 @@ const FUNNEL = [
   ["extracted", "extracted"],
 ];
 
+const MODES = [
+  ["raid", "raid (chain)"],
+  ["practice", "practice"],
+  ["skirmish", "skirmish"],
+  ["total", "all games"],
+];
+const DAY_COLUMNS = [
+  ["visitors", "visitors"],
+  ["players", "players"],
+  ["signIns", "sign-ins"],
+  ["games", "games"],
+  ["raids", "raids"],
+  ["practice", "practice"],
+  ["skirmish", "skirmish"],
+  ["extracted", "extracted"],
+  ["died", "died"],
+];
+
+/** The Postgres half of the answer (server/tracking.ts → readTracking): players, games by mode, days, top players. */
+export function formatTracking(t) {
+  if (!t) return ["Players and games (Postgres): unknown. The database couldn't be read."];
+  const out = [];
+  out.push(`Players and games · Postgres schema ${t.schema} · ${t.since ? `tracking since ${when(t.since)}` : "nothing tracked yet"}`);
+  out.push(`Players: ${num(t.signedInPlayers)} signed in, ${num(t.guestPlayers)} guests (played without signing in). Devices seen: ${num(t.devices)}. Online now: ${num(t.onlineNow)}.`);
+  out.push("");
+  out.push(...table([["mode", "games", "extracted", "died", "unfinished"], ...MODES.map(([key, label]) => [label, ...["games", "extracted", "died", "unfinished"].map((k) => num(t.games?.[key]?.[k]))])]));
+  out.push("");
+  const days = Array.isArray(t.days) ? t.days : [];
+  out.push(...table([["day (UTC)", ...DAY_COLUMNS.map(([, label]) => label)], ...days.map((d, i) => [`${d.day}${i === 0 ? " today" : ""}`, ...DAY_COLUMNS.map(([key]) => num(d[key]))])]));
+  out.push("Days before tracking began show as unknown, not 0. Unfinished = the player left before extracting or dying.");
+  const top = Array.isArray(t.topPlayers) ? t.topPlayers : [];
+  out.push("");
+  if (!top.length) out.push("Top players: nobody has played yet");
+  else {
+    out.push("Top players by games");
+    out.push(...table([["player", "games", "raids", "practice", "skirmish", "extracted", "died", "last played"], ...top.map((p) => [p.name, num(p.games), num(p.raids), num(p.practice), num(p.skirmish), num(p.extracted), num(p.died), when(p.lastPlayed)])]).map((l) => `  ${l}`));
+  }
+  return out;
+}
+
 /** The lines `npm run stats` prints for one answer from GET /api/stats. */
 export function formatStats(s) {
   const out = [];
+  if ("tracking" in s) {
+    out.push(...formatTracking(s.tracking));
+    out.push("");
+    if (s.store === "off") return out; // the older key-value store isn't set up there: nothing more to show
+    out.push("Older daily counters (key-value store)");
+  }
   out.push(`Saltline · read ${when(s.at)} · store: ${s.store ?? UNKNOWN}`);
   if (s.store === "off") out.push("The database is off on that server: nothing is being kept, and every number below is unknown.");
   else if (!s.recordingSince) out.push("Nothing has been counted yet (or when counting began couldn't be read): days show as unknown, not 0.");

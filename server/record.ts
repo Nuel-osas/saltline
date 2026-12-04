@@ -6,6 +6,7 @@
 // and with the store off it does nothing: the wallet and the pass go out exactly as they would with no database.
 import { countServer, countUser, metricsSalt } from "./counts.js";
 import { type Store, quietly, storeFor } from "./store.js";
+import { type Db, dbFor, trackPass, trackSession } from "./tracking.js";
 import { gavePass, sawUser } from "./users.js";
 
 type Env = Record<string, string | undefined>;
@@ -16,16 +17,24 @@ export const SIDE_JOB_MS = 1000;
 export interface RecordDeps {
   /** For tests; the default is the deployment's own store (storeFor). */
   store?: Store;
+  /** For tests; the default is the deployment's Postgres (tracking.ts → dbFor), null when it is off. */
+  db?: Db | null;
 }
 
 /** POST /api/session answered a sign-in with its wallet. */
 export async function sessionIssued(env: Env, s: { userId: string; accountId: string; at: number }, deps: RecordDeps = {}): Promise<void> {
   await quietly(async () => {
     const store = deps.store ?? storeFor(env);
-    if (store.kind === "off") return;
+    const db = deps.db === undefined ? dbFor(env) : deps.db;
+    const kv = store.kind === "off" ? null : store;
     // The record is the studio's own list and needs no salt. The day's set of sign-ins holds hashes, so it does.
     const salt = metricsSalt(env);
-    await Promise.all([sawUser(store, { ...s, as: "session" }), countServer(store, { event: "session_issued", at: s.at }), salt ? countUser(store, salt, s) : null]);
+    await Promise.all([
+      kv ? sawUser(kv, { ...s, as: "session" }) : null,
+      kv ? countServer(kv, { event: "session_issued", at: s.at }) : null,
+      kv && salt ? countUser(kv, salt, s) : null,
+      db ? trackSession(db, s).catch(() => undefined) : null,
+    ]);
   }, SIDE_JOB_MS);
 }
 
@@ -36,7 +45,12 @@ export async function sessionIssued(env: Env, s: { userId: string; accountId: st
 export async function passIssued(env: Env, p: { userId: string | null; accountId: string; callsign: string; at: number }, deps: RecordDeps = {}): Promise<void> {
   await quietly(async () => {
     const store = deps.store ?? storeFor(env);
-    if (store.kind === "off") return;
-    await Promise.all([p.userId ? gavePass(store, { userId: p.userId, accountId: p.accountId, callsign: p.callsign, at: p.at }) : null, countServer(store, { event: "pass_issued", at: p.at })]);
+    const db = deps.db === undefined ? dbFor(env) : deps.db;
+    const kv = store.kind === "off" ? null : store;
+    await Promise.all([
+      kv && p.userId ? gavePass(kv, { userId: p.userId, accountId: p.accountId, callsign: p.callsign, at: p.at }) : null,
+      kv ? countServer(kv, { event: "pass_issued", at: p.at }) : null,
+      db ? trackPass(db, p).catch(() => undefined) : null,
+    ]);
   }, SIDE_JOB_MS);
 }

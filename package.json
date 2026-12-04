@@ -15,9 +15,11 @@
     "e2e:testnet": "node scripts/e2e-testnet.mjs",
     "e2e:v2": "node scripts/e2e-v2.mjs",
     "verify:v2": "node --import ./agents/ts-hook.mjs scripts/v2-chain-check.mjs v2.saltline.testnet",
-    "stats": "node scripts/stats.mjs"
+    "stats": "node scripts/stats.mjs",
+    "db:migrate": "node scripts/db-migrate.mjs"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
     "happy-dom": "21.0.4",
     "playwright-core": "1.65.0",
     "prettier": "3.9.6",
@@ -26,6 +28,7 @@
     "vitest": "5.1.0"
   },
   "dependencies": {
+    "@neondatabase/serverless": "1.2.2",
     "@privy-io/js-sdk-core": "^0.79.5",
     "jose": "^6.2.17",
     "near-kit": "0.20.2",
