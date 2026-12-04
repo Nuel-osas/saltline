@@ -12,6 +12,13 @@
 //   practice_start   `run:start` in Practice (the offline game), where none of the five above is sent
 //   heartbeat        once a minute while the tab is visible: "still here"
 //
+// and, in every mode (raid on chain, Practice, Skirmish), one game from start to finish:
+//
+//   game_start       `raid:started`, with a fresh random game id `g` and the mode `m`
+//   game_end         `raid:extracted` with ok (`r: "extracted"`) or `raid:died` (`r: "died"`), with the same `g` and `m`
+//                    (so the server can record the game even if the end arrives before the start).
+//                    A game the player leaves (tab closed, back to the lobby) never sends one: it stays unfinished
+//
 // **The device id** is 16 random bytes kept in this browser's localStorage. It is made here, from nothing: not from
 // the browser's fingerprint, the wallet or the sign-in. The server keeps only a salted hash of it.
 //
@@ -32,13 +39,18 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- the game context is the untyped bundle's G */
 type Game = any;
 
-export type MetricEvent = "visit" | "signin" | "pass" | "dock_open" | "raid_start" | "raid_extract" | "raid_death" | "practice_start" | "heartbeat";
+export type MetricEvent = "visit" | "signin" | "pass" | "dock_open" | "raid_start" | "raid_extract" | "raid_death" | "practice_start" | "heartbeat" | "game_start" | "game_end";
+export type GameMode = "raid" | "practice" | "skirmish";
+/** The extra fields a game event carries: its id, and its mode (start) or result (end). */
+type Extra = { g: string; m: GameMode; r?: "extracted" | "died" };
 
 export interface MetricsOptions {
   /** Where beacons go: metricsUrlFor(the faucet's address). */
   url: string;
   /** True in Practice (the offline mock). */
   offline: boolean;
+  /** What a game here is: a raid on chain, Practice, or Skirmish. Default: practice offline, raid on chain. */
+  mode?: GameMode;
   /** The sign-in token a `signin` is sent with, or null when nobody is signed in. */
   token?: () => Promise<string | null>;
   /** How often "still here" is said (ms). */
@@ -72,6 +84,17 @@ const INPUTS = ["pointerdown", "keydown", "touchstart", "wheel"] as const;
 /** `/api/faucet` → `/api/metrics`: the two live side by side. */
 export const metricsUrlFor = (faucetUrl: string) => faucetUrl.replace(/faucet(\?.*)?$/, "metrics");
 
+/** 16 random bytes as 32 hex characters. */
+export function randomHex(): string {
+  const bytes = new Uint8Array(16);
+  try {
+    crypto.getRandomValues(bytes);
+  } catch {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** This browser's device id: the one it already has, or 16 fresh random bytes. */
 export function deviceId(storage: Pick<Storage, "getItem" | "setItem"> | undefined): string {
   try {
@@ -80,13 +103,7 @@ export function deviceId(storage: Pick<Storage, "getItem" | "setItem"> | undefin
   } catch {
     // storage refused: this page load gets an id of its own
   }
-  const bytes = new Uint8Array(16);
-  try {
-    crypto.getRandomValues(bytes);
-  } catch {
-    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-  }
-  const id = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const id = randomHex();
   try {
     storage?.setItem(DEVICE_STORAGE_KEY, id);
   } catch {
@@ -112,7 +129,7 @@ export function startMetrics(G: Game, opts: MetricsOptions): Metrics {
   let stopped = false;
   let proven = false;
   let input = false;
-  let waiting: { event: MetricEvent; once: boolean }[] = [];
+  let waiting: { event: MetricEvent; once: boolean; extra?: Extra }[] = [];
   let lastSent = 0;
   let beating = 0;
 
@@ -139,14 +156,14 @@ export function startMetrics(G: Game, opts: MetricsOptions): Metrics {
 
   // ---- sending ----
   let misses = 0;
-  function send(event: MetricEvent, token: string | null = null) {
+  function send(event: MetricEvent, token: string | null = null, extra?: Extra) {
     if (stopped) return;
     lastSent = Date.now();
     const headers: Record<string, string> = { "content-type": "text/plain;charset=UTF-8" };
     if (token) headers.authorization = `Bearer ${token}`;
     let asked: Promise<Response>;
     try {
-      asked = Promise.resolve((opts.fetch ?? fetch)(opts.url, { method: "POST", keepalive: true, headers, body: JSON.stringify({ e: event, d: device }) }));
+      asked = Promise.resolve((opts.fetch ?? fetch)(opts.url, { method: "POST", keepalive: true, headers, body: JSON.stringify({ e: event, d: device, ...extra }) }));
     } catch (e) {
       asked = Promise.reject(e);
     }
@@ -171,16 +188,16 @@ export function startMetrics(G: Game, opts: MetricsOptions): Metrics {
     send("signin", token);
   }
 
-  function emit(event: MetricEvent, once: boolean) {
+  function emit(event: MetricEvent, once: boolean, extra?: Extra) {
     if (event === "signin") return void sendSignin();
     if (once) remember(event, true);
-    send(event);
+    send(event, null, extra);
   }
-  function track(event: MetricEvent, once = false) {
+  function track(event: MetricEvent, once = false, extra?: Extra) {
     if (stopped) return;
     if (once && (sent.has(event) || waiting.some((w) => w.event === event))) return;
-    if (!proven) return void (waiting.length < QUEUE_MAX && waiting.push({ event, once }));
-    safely(() => emit(event, once));
+    if (!proven) return void (waiting.length < QUEUE_MAX && waiting.push({ event, once, extra }));
+    safely(() => emit(event, once, extra));
   }
 
   // ---- nothing until a person is there ----
@@ -191,7 +208,7 @@ export function startMetrics(G: Game, opts: MetricsOptions): Metrics {
     for (const type of INPUTS) window.removeEventListener(type, onInput, true);
     const queued = waiting;
     waiting = [];
-    for (const w of queued) safely(() => emit(w.event, w.once));
+    for (const w of queued) safely(() => emit(w.event, w.once, w.extra));
     if (!queued.length) beat(); // a reload inside the same tab session: nothing new to say but "here"
     beating = window.setInterval(() => safely(beat), beatMs);
   }
@@ -241,6 +258,22 @@ export function startMetrics(G: Game, opts: MetricsOptions): Metrics {
     on("raid:extracted", (e) => e?.ok === true && track("raid_extract"));
     on("raid:died", () => track("raid_death"));
   }
+
+  // One game, start to finish, in every mode. A new start before an end (a raid abandoned for another) leaves the
+  // first one unfinished, which is what it was.
+  const mode: GameMode = opts.mode ?? (opts.offline ? "practice" : "raid");
+  let game: string | null = null;
+  on("raid:started", () => {
+    game = randomHex();
+    track("game_start", false, { g: game, m: mode });
+  });
+  const ended = (r: "extracted" | "died") => {
+    if (!game) return;
+    track("game_end", false, { g: game, m: mode, r });
+    game = null;
+  };
+  on("raid:extracted", (e) => e?.ok === true && ended("extracted"));
+  on("raid:died", () => ended("died"));
 
   track("visit", true);
   // Started after the gate has already opened (it is started first in v2/index.ts, so this is for anything else).

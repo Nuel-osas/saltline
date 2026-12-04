@@ -75,7 +75,10 @@ export function startV2(G: Game): void {
   // The studio's numbers (docs/DATA.md): a beacon for a visit, a sign-in, the dock and a raid's start and end, sent
   // only once a person is there. Started before the parts it listens to, so it hears their first events. It is
   // silent, and nothing below waits on it or reads from it (G.metrics).
-  guard("metrics", () => startMetrics(G, { url: metricsUrlFor(cfg.faucetUrl), offline: !!mock, token: async () => login?.token() ?? null }));
+  const pvp = !!mock && typeof location !== "undefined" && new URLSearchParams(location.search).get("pvp") === "1";
+  guard("metrics", () =>
+    startMetrics(G, { url: metricsUrlFor(cfg.faucetUrl), offline: !!mock, mode: !mock ? "raid" : pvp ? "skirmish" : "practice", token: async () => login?.token() ?? null }),
+  );
 
   guard("arsenal", () => startArsenal(G)); // breaker charge, rifle butt, pickups (G.arsenal)
   guard("bailiff", () => startBailiff(G)); // the hunter (G.bailiff)
@@ -93,7 +96,7 @@ export function startV2(G: Game): void {
   // The start screen: a lobby over the title card (G.home). Its buttons press the title's own, so everything above
   // starts as it did.
   // Skirmish is the offline game with fighting on (?mock&pvp=1): its own yard, so nobody in Practice can be shot.
-  const skirmish = !!mock && typeof location !== "undefined" && new URLSearchParams(location.search).get("pvp") === "1";
+  const skirmish = pvp;
   guard("home", () => startHome(G, { v2, offline: !!mock, skirmish, login: () => login, dock: () => dock }));
 
   // Live presence: other breachers in a raid right now appear in your yard (G.squad). Off for automated browsers.

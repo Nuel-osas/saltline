@@ -51,6 +51,7 @@ interface Sent {
 
 interface Opts {
   offline?: boolean;
+  mode?: "raid" | "practice" | "skirmish";
   token?: () => Promise<string | null>;
   visible?: boolean;
   local?: ReturnType<typeof storage>;
@@ -69,6 +70,7 @@ function world(o: Opts = {}) {
   const metrics = startMetrics(G, {
     url: "/api/metrics",
     offline: !!o.offline,
+    mode: o.mode,
     token: o.token ?? (async () => TOKEN),
     fetch: ((url: string, init?: RequestInit) => {
       sends.push({ url, method: init?.method, keepalive: init?.keepalive, auth: new Headers(init?.headers).get("authorization"), ...(JSON.parse(String(init?.body)) as { e: string; d: string }) });
@@ -246,7 +248,7 @@ describe("what it sends", () => {
     w.emit("raid:started", { raidId: 8 });
     w.emit("raid:died", { by: "bailiff", impounded: true });
     w.emit("run:start", { retries: 0 }); // a run is Practice's event; on chain the contract's raid is what counts
-    expect(w.sent()).toEqual(["visit", "dock_open", "pass", "dock_open", "raid_start", "raid_extract", "raid_start", "raid_death"]);
+    expect(w.sent()).toEqual(["visit", "dock_open", "pass", "dock_open", "raid_start", "game_start", "raid_extract", "game_end", "raid_start", "game_start", "raid_death", "game_end"]);
   });
 
   it("says the player holds a pass when a raid is signed, even if the dock was never opened", () => {
@@ -254,10 +256,10 @@ describe("what it sends", () => {
     input();
     w.emit("raid:started", { raidId: 7 });
     w.emit("raid:started", { raidId: 8 });
-    expect(w.sent()).toEqual(["visit", "raid_start", "pass", "raid_start"]);
+    expect(w.sent()).toEqual(["visit", "raid_start", "pass", "game_start", "raid_start", "game_start"]);
   });
 
-  it("in Practice: a run is a practice start, and the dock and the mock's raids are not reported as real ones", () => {
+  it("in Practice: a run is a practice start, the mock's raids are practice games, and none of it is reported as a real raid", () => {
     const w = world({ offline: true });
     input();
     w.emit("run:start", { retries: 0 });
@@ -266,7 +268,35 @@ describe("what it sends", () => {
     w.emit("raid:extracted", { ok: true });
     w.emit("raid:died", { by: "drone" });
     w.emit("run:start", { retries: 1 });
-    expect(w.sent()).toEqual(["visit", "practice_start", "practice_start"]);
+    expect(w.sent()).toEqual(["visit", "practice_start", "game_start", "game_end", "practice_start"]);
+    const [start, end] = w.sends.filter((x) => x.e.startsWith("game_")) as unknown as Record<string, string>[];
+    expect(start).toMatchObject({ m: "practice" });
+    expect(end).toMatchObject({ g: start.g, r: "extracted" });
+  });
+
+  it("one game from start to end: a fresh id each time, and its end carries the same id and mode", () => {
+    const w = world({ mode: "skirmish", offline: true });
+    input();
+    w.emit("raid:started", { raidId: 1 });
+    w.emit("raid:died", { by: "player" });
+    w.emit("raid:died", { by: "player" }); // a second death report for the same game: no second end
+    w.emit("raid:started", { raidId: 2 });
+    w.emit("raid:started", { raidId: 3 }); // the second game was abandoned for a third: it stays unfinished
+    w.emit("raid:extracted", { ok: true });
+    const games = w.sends.filter((x) => x.e.startsWith("game_")) as unknown as Record<string, string>[];
+    expect(games.map((x) => [x.e, x.r ?? x.m])).toEqual([
+      ["game_start", "skirmish"],
+      ["game_end", "died"],
+      ["game_start", "skirmish"],
+      ["game_start", "skirmish"],
+      ["game_end", "extracted"],
+    ]);
+    expect(games[1].g).toBe(games[0].g);
+    expect(games[4].g).toBe(games[3].g);
+    expect(new Set([games[0].g, games[2].g, games[3].g]).size).toBe(3);
+    for (const x of games) expect(x.g).toMatch(/^[a-f0-9]{32}$/);
+    expect(games[0]).not.toHaveProperty("r");
+    expect(games[1]).toMatchObject({ m: "skirmish", r: "died" });
   });
 
   it("says it is still here once a minute while the tab is visible, and at once on coming back", async () => {
@@ -395,7 +425,7 @@ describe("the two halves agree", () => {
     G.events.emit("raid:started", { raidId: 2 });
     G.events.emit("raid:extracted", { ok: true });
     for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
-    expect((await Promise.all(answers)).map((r) => r.status)).toEqual(Array(8).fill(204));
+    expect((await Promise.all(answers)).map((r) => r.status)).toEqual(Array(12).fill(204)); // 8 as before, and 2 games × start and end
     const s = await readStats(store, Date.now());
     expect(s.today).toMatchObject({ visits: 1, devices: 1, signIns: 1, dockOpens: 1, raidsStarted: 2, raidsDied: 1, raidsExtracted: 1, practiceStarts: 0 });
     expect(s.funnel).toEqual({ days: 15, visited: 1, signedIn: 1, gotPass: 1, startedRaid: 1, extracted: 1 });
