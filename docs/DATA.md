@@ -18,6 +18,57 @@ Code: `server/store.ts` (the database), `server/users.ts`, `server/counts.ts`, `
 `server/metrics.ts` (`POST /api/metrics`), `server/stats.ts` (`GET /api/stats`), `src/economy/v2/metrics/` (the
 browser), `scripts/stats.mjs` (`npm run stats`).
 
+## Postgres: players and every game (added 4 Dec 2026)
+
+The key-value store below counts days. It can't say how many games one player has played, and Practice and Skirmish
+reported nothing about how a game ended. Postgres keeps one row per player and one row per game, so both questions
+have answers, with no 90-day limit. The two run side by side; either can be on without the other.
+
+Code: `server/tracking.ts` (writes and reads), `server/sql/tracking.sql` (the tables), `scripts/db-migrate.mjs`
+(`npm run db:migrate`), and the game events in `src/economy/v2/metrics/`. Tests: `test/v2-tracking.test.ts`, against
+a real Postgres running inside the test (PGlite), so no test touches a real database.
+
+**Switching it on:** `DATABASE_URL` (or Vercel's `POSTGRES_URL`) set to a `postgres://` URL. Neon's HTTP driver
+sends each batch of writes as one request, so a serverless function keeps no connection open.
+
+**Where it writes:** a schema picked from Vercel's own `VERCEL_ENV`: `saltline` in production, `saltline_preview`
+on a preview, `saltline_dev` anywhere else (`npm run dev`, tests of the real database). A local run can't add to
+the real numbers even with the production URL in `.env`. `SALTLINE_DB_SCHEMA` overrides it.
+
+**Creating the tables:** `npm run db:migrate` (the `saltline_dev` schema) or
+`npm run db:migrate -- --schema saltline` (production). Safe to run again.
+
+| Table | One row per | What it holds |
+|---|---|---|
+| `users` | Google sign-in (Privy user id) | NEAR account, callsign, first and last seen, sessions, visits, first pass |
+| `devices` | browser, as a salted hash | first and last seen, visits, and the sign-in it belongs to once one is verified on it |
+| `games` | game | mode (`raid` on chain, `practice`, `skirmish`), started, ended, result (`extracted` / `died`), the device |
+| `events` | beacon (heartbeats excepted) | time, name, device, game |
+
+**A game.** When a raid starts (`raid:started`, in every mode) the browser makes a random 32-hex game id and sends
+`game_start` with it and the mode. When it ends (`raid:extracted` with ok, or `raid:died`) it sends `game_end` with
+the same id, the mode and the result. A game the player leaves (tab closed, back to the lobby) never ends: it shows as
+unfinished. The two beacons can arrive in either order, so either one creates the row and the other fills in its
+half. A game belongs to the device that first named it, ends once, and never before it started. Times are when each
+beacon reached the server.
+
+**A player** is a sign-in when the device has one, otherwise the device itself ("guest"). When a sign-in is verified
+on a device, that device and every game played on it before are tied to the player. A shared device goes to whoever
+signed in on it last.
+
+**Reading it:** `GET /api/stats` adds a `tracking` object (absent when Postgres is off, null when it couldn't be
+read), and `npm run stats` prints it first: players signed in and guests, devices, online now, games by mode with
+extracted / died / unfinished, the last 14 days (visitors, players, sign-ins, games by mode, results), and the top
+players by games. Days before the first event read as unknown, not 0.
+
+**The same rules as below.** The game never waits on it (each write is time-boxed and dropped on failure). No email,
+name, IP address, key, token or raw device id is stored: a device is `HMAC-SHA256(salt, "device:" + id)` cut to 128
+bits, exactly as in the metrics. The same five checks (a person is there, not a crawler, exactly one well-formed
+event, rate limits, verified sign-ins) stand in front of every row. What they don't stop is the same too: a script
+with a browser's user agent can add visits and games, within the rate limits; sign-ins can't be faked.
+
+To remove one player: `delete from saltline.users where id = '<privy id>'` (their devices are kept, untied).
+
 ## Where it lives
 
 | Store | When | What it is |

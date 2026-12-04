@@ -15,6 +15,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { type Stats, readStats } from "./counts.js";
 import { RateLimiter, defaultIp } from "./faucet.js";
 import { type Store, storeFor } from "./store.js";
+import { type Db, type TrackingStats, dbFor, readTracking } from "./tracking.js";
 import { listUsers } from "./users.js";
 
 type Env = Record<string, string | undefined>;
@@ -28,6 +29,8 @@ const sharedLimit = newStatsLimit();
 
 export interface StatsDeps {
   store?: Store;
+  /** Postgres; the default is the deployment's (tracking.ts → dbFor), null when it is off. */
+  db?: Db | null;
   limit?: RateLimiter;
   now?: () => number;
   log?: (line: string) => void;
@@ -46,7 +49,10 @@ export interface StatsUser {
   visits: number;
 }
 
-export type StatsAnswer = { ok: true } & Stats & { users?: StatsUser[] | null };
+/**
+ * `tracking` is Postgres (server/tracking.ts): absent when no database is set up, null when it couldn't be read.
+ */
+export type StatsAnswer = { ok: true } & Stats & { users?: StatsUser[] | null; tracking?: TrackingStats | null };
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
 /** Constant time, whatever the two lengths are. */
@@ -79,8 +85,10 @@ export async function handleStats(request: Request, env: Env, deps: StatsDeps = 
     const n = wanted === null ? 0 : Number(wanted);
     if (wanted !== null && (!Number.isInteger(n) || n < 1 || n > 200)) return reply(400, { ok: false, error: "users is a whole number from 1 to 200." });
 
-    const [stats, users] = await Promise.all([readStats(store, at), n ? listUsers(store, n) : undefined]);
+    const db = deps.db === undefined ? dbFor(env) : deps.db;
+    const [stats, users, tracking] = await Promise.all([readStats(store, at), n ? listUsers(store, n) : undefined, db ? readTracking(db, at) : undefined]);
     const answer: StatsAnswer = { ok: true, ...stats };
+    if (tracking !== undefined) answer.tracking = tracking;
     if (users !== undefined) answer.users = users && users.map((u) => ({ id: u.id, accountId: u.accountId, callsign: u.callsign, firstSeen: iso(u.firstSeen), lastSeen: iso(u.lastSeen), passAt: iso(u.passAt), sessions: u.sessions, visits: u.visits }));
     return reply(200, answer);
   } catch (e) {
